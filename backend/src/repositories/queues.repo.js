@@ -11,6 +11,7 @@ import { queueEntryRow } from '../db/mappers.js';
 import { decorateEntries, findMoveNeighbour, ALMOST_READY_LIMIT } from '../modules/queueView.js';
 import { fail } from '../shared/errors.js';
 import * as activityRepository from './activity.repo.js';
+import { listRecentServed } from './waitHistory.repo.js';
 export { pool, withTransaction, queueEntryRow };
 
 // A supplied connection already belongs to the caller's transaction.
@@ -52,9 +53,12 @@ function mapOrdered(rows, servedHistory = []) {
 export async function listActiveEntriesByService(serviceId, connection = pool) {
   const [rows] = await connection.execute(ACTIVE_ENTRY_SELECT, [serviceId]);
 
-  // TODO(SMART-3) Import listRecentServed from waitHistory.repo.js, await it
-  // with this same connection, then pass that array to mapOrdered.
-  return mapOrdered(rows);
+  // Nobody waiting means nothing to estimate, so the history read is skipped.
+  // Otherwise it rides the caller's connection: during a mutation it must see
+  // the same transaction's rows, not a second connection's older snapshot.
+  if (rows.length === 0) return [];
+
+  return mapOrdered(rows, await listRecentServed(serviceId, connection));
 }
 
 // A user holds at most one active entry (uq_queue_entries_active_user), but

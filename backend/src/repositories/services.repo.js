@@ -9,6 +9,7 @@ import { pool } from '../db/pool.js';
 import { withTransaction } from '../db/transaction.js';
 import { serviceRow } from '../db/mappers.js';
 import { fail } from "../shared/errors.js";
+import { listRecentServed } from './waitHistory.repo.js';
 
 export { pool, withTransaction, serviceRow };
 
@@ -63,10 +64,20 @@ export async function listServices(connection = pool) {
     `${serviceSelect} ORDER BY s.id`,
   );
 
-  // TODO(SMART-3) Attach servedHistory for each service using listRecentServed
-  // from waitHistory.repo.js and the supplied connection. app.js already
-  // passes that array to estimateSmartWait for new arrivals.
-  return rows.map(mapService);
+  // app.js strips servedHistory before responding and passes it to
+  // estimateSmartWait for a customer arriving behind the current queue.
+  // Read one service at a time: a transaction connection runs a single
+  // statement at a time, and a service list is short.
+  const services = [];
+
+  for (const row of rows) {
+    services.push({
+      ...mapService(row),
+      servedHistory: await listRecentServed(Number(row.id), connection),
+    });
+  }
+
+  return services;
 }
 
 export async function createService(fields, connection = pool) {
