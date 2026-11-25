@@ -229,6 +229,117 @@ test("SMART-3: service rows carry served history for the new-arrival estimate", 
   assert.equal(estimateSmartWait(service.queueLength + 1, service.expectedDuration, service.servedHistory), 6);
 });
 
+// The scaffold asks for proof against real MySQL, because the stand-in above
+// never runs listRecentServed's SQL. This commits and then deletes only its
+// own rows, the same ownership rule as test/a4-queues-db.test.js.
+test(
+  "SMART-3: real MySQL history drives the estimate, and serving someone ahead lowers it",
+  {
+    skip: process.env.QUEUESMART_DB_TESTS === "1"
+      ? false
+      : "Requires disposable local/CI MySQL and QUEUESMART_DB_TESTS=1.",
+  },
+  async (t) => {
+    if (!["127.0.0.1", "localhost", "::1"].includes(process.env.DB_HOST)) {
+      throw new Error(
+        "Refusing Member 3 write tests against a nonlocal database. Use disposable local/CI MySQL.",
+      );
+    }
+    if (process.env.DB_NAME !== "queuesmart_db") {
+      throw new Error("Set DB_NAME=queuesmart_db on the disposable test instance.");
+    }
+
+    const { pool } = await import("../src/db/pool.js");
+    const { createFixtures } = await import("./helpers/queue-fixtures.js");
+    const { listActiveEntriesByService, joinQueue, serveNext } = await import(
+      "../src/repositories/queues.repo.js"
+    );
+    const { listServices } = await import("../src/repositories/services.repo.js");
+
+    const fixtures = createFixtures(pool);
+
+    t.after(async () => {
+      try {
+        await fixtures.cleanup();
+      } finally {
+        await pool.end();
+      }
+    });
+
+    // One fixed instant for every backdated timestamp. Reading the clock per
+    // row makes the intervals drift by however long the loop took, which turns
+    // a three-minute pace into 3.5 minutes when the suite runs under load.
+    const start = Date.now();
+    const minutesBefore = (minutes) => new Date(start - minutes * 60000);
+    const service = await fixtures.makeService({ isOpen: true, expectedDuration: 5 });
+
+    // Four real serves through the repository, then backdated to a steady
+    // three-minute pace -- serving in a loop leaves intervals milliseconds
+    // apart, which the non-positive rule would discard.
+    const servedIds = [];
+
+    for (let index = 0; index < 4; index += 1) {
+      const user = await fixtures.makeUser(`past-${index}`);
+      const entry = await joinQueue({ userId: user.id, serviceId: service.id });
+
+      servedIds.push(entry.id);
+      await serveNext({ serviceId: service.id });
+    }
+
+    for (const [index, entryId] of servedIds.entries()) {
+      await pool.execute("UPDATE history SET joined_at = ?, ended_at = ? WHERE id = ?", [
+        minutesBefore(35),
+        minutesBefore(20 - index * 3),
+        entryId,
+      ]);
+    }
+
+    const waiting = [];
+
+    for (let index = 0; index < 3; index += 1) {
+      const user = await fixtures.makeUser(`waiting-${index}`);
+
+      waiting.push(await joinQueue({ userId: user.id, serviceId: service.id }));
+    }
+
+    const demoCustomerId = waiting[2].id;
+
+    await t.test("the waiting queue estimates from the median past serve", async () => {
+      const ordered = await listActiveEntriesByService(service.id);
+
+      // The configured five-minute duration would have produced [0, 5, 10].
+      assert.deepEqual(
+        ordered.map((entry) => entry.estimatedWait),
+        [0, 3, 6],
+      );
+    });
+
+    await t.test("the service list offers a new arrival the same pace", async () => {
+      const demoService = (await listServices()).find((row) => row.id === service.id);
+
+      assert.equal(demoService.servedHistory.length, 4);
+      assert.equal(
+        estimateSmartWait(
+          demoService.queueLength + 1,
+          demoService.expectedDuration,
+          demoService.servedHistory,
+        ),
+        9,
+      );
+    });
+
+    await t.test("serving someone ahead drops the demo customer to three minutes", async () => {
+      await serveNext({ serviceId: service.id });
+
+      const ordered = await listActiveEntriesByService(service.id);
+      const demoCustomer = ordered.find((entry) => entry.id === demoCustomerId);
+
+      assert.equal(demoCustomer.position, 2);
+      assert.equal(demoCustomer.estimatedWait, 3);
+    });
+  },
+);
+
 test("SMART-3: a service with no served history keeps the configured duration", async () => {
   const { listServices } = await import("../src/repositories/services.repo.js");
   const connection = recordingConnection({
