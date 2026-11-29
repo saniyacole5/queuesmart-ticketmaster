@@ -9,11 +9,73 @@ export function escapeCsvCell(value) {
 }
 
 export function buildReportCsv(report) {
-  if (!report) throw new Error("Generate a report before downloading CSV.");
+  if (!report) {
+    throw new Error("Generate a report before downloading CSV.");
+  }
 
-  // TODO(CSV-1) Build labelled sections for report.generatedAt, totals,
-  // customers, services, and participations. Match the fields displayed on
-  // ReportsPage. Map every cell through escapeCsvCell and join rows with CRLF.
-  // Keep 0 as 0 and null averages blank. Export this exact report snapshot.
-  throw new Error("CSV export is awaiting implementation.");
+  const rows = [
+    ["QueueSmart Report"],
+    ["Generated at", report.generatedAt],
+    [],
+
+    ["Queue usage totals"],
+    ["Served visits", report.totals.servedVisits],
+    ["Customers served", report.totals.distinctCustomersServed],
+    ["Average wait (minutes)", report.totals.averageWaitMinutes],
+    [],
+
+    ["Customers"],
+    ["Customer", "Email", "Participations"],
+    ...report.customers.map((customer) => [
+      customer.name,
+      customer.email,
+      customer.participationCount,
+    ]),
+    [],
+
+    ["Services and queue activity"],
+    [
+      "Service",
+      "Details",
+      "Queue",
+      "Waiting",
+      "Visits",
+      "Served visits",
+      "Customers served",
+      "Average wait (minutes)",
+    ],
+    ...report.services.map((service) => [
+      service.name,
+      service.description,
+      service.isOpen ? "Open" : "Closed",
+      service.waitingCount,
+      service.participationCount,
+      service.servedVisits,
+      service.distinctCustomersServed,
+      service.averageWaitMinutes,
+    ]),
+    [],
+
+    ["Participation history"],
+    [
+      "Customer",
+      "Service",
+      "Joined",
+      "Ended",
+      "Outcome",
+      "Wait (minutes)",
+    ],
+    ...report.participations.map((visit) => [
+      visit.customerName,
+      visit.serviceName,
+      visit.joinedAt,
+      visit.endedAt ?? "Waiting",
+      visit.outcome,
+      visit.waitMinutes,
+    ]),
+  ];
+
+  return rows
+    .map((row) => row.map(escapeCsvCell).join(","))
+    .join("\r\n");
 }
