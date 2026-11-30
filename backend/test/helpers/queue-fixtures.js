@@ -61,30 +61,46 @@ export function createFixtures(pool) {
     return { id, name, expectedDuration, isOpen };
   }
 
+  // Resolve which entries are ours BEFORE deleting anything. A subquery inside
+  // a DELETE is not a free read: InnoDB takes shared locks on every row it
+  // visits, and it reaches queue_entries before queues. serveNext locks the
+  // other way round -- queues first (lockQueueForService), then the entry --
+  // so a teardown running beside a live serve deadlocks on the inversion.
+  // A plain SELECT outside a transaction is a consistent read that takes no
+  // locks at all, which leaves each DELETE below touching one table by primary
+  // key. Safe against new rows because a file only tears down its own
+  // fixtures, after its own tests have finished.
+  async function ownedEntryIds() {
+    const ids = new Set();
+
+    if (serviceIds.length) {
+      const [rows] = await pool.query(
+        `SELECT id FROM queue_entries
+         WHERE queue_id IN (SELECT id FROM queues WHERE service_id IN (?))`,
+        [serviceIds],
+      );
+      for (const row of rows) ids.add(Number(row.id));
+    }
+    if (userIds.length) {
+      const [rows] = await pool.query(
+        "SELECT id FROM queue_entries WHERE user_id IN (?)",
+        [userIds],
+      );
+      for (const row of rows) ids.add(Number(row.id));
+    }
+
+    return [...ids];
+  }
+
   // Deletes in FK order. Entry-derived rows are reached through the queues of
   // services we created and through the users we created -- both sets are ours.
   async function cleanup() {
-    const scope = [];
-    if (serviceIds.length) {
-      scope.push({
-        entries: "queue_id IN (SELECT id FROM queues WHERE service_id IN (?))",
-        values: [serviceIds],
-      });
-    }
-    if (userIds.length) {
-      scope.push({ entries: "user_id IN (?)", values: [userIds] });
-    }
+    const entryIds = await ownedEntryIds();
 
-    for (const { entries, values } of scope) {
-      await pool.query(
-        `DELETE FROM notifications WHERE entry_id IN (SELECT id FROM queue_entries WHERE ${entries})`,
-        values,
-      );
-      await pool.query(
-        `DELETE FROM history WHERE id IN (SELECT id FROM (SELECT id FROM queue_entries WHERE ${entries}) AS owned)`,
-        values,
-      );
-      await pool.query(`DELETE FROM queue_entries WHERE ${entries}`, values);
+    if (entryIds.length) {
+      await pool.query("DELETE FROM notifications WHERE entry_id IN (?)", [entryIds]);
+      await pool.query("DELETE FROM history WHERE id IN (?)", [entryIds]);
+      await pool.query("DELETE FROM queue_entries WHERE id IN (?)", [entryIds]);
     }
 
     if (serviceIds.length) {
