@@ -6,7 +6,7 @@ Choose the work areas together, then fill in the **Member** column. Each brief i
 | ------------------------------------------------------------------------ | ----------- |
 | [Integration and persistence](work-areas/integration-and-persistence.md) | Saniya Cole |
 | [Admin report screen and CSV export](work-areas/admin-report-and-csv.md) |             |
-| [Required smart feature](work-areas/smart-wait-estimate.md)              |             |
+| [Required smart feature](work-areas/smart-wait-estimate.md)              | Isabel Buentello |
 | [Reporting API and coverage](work-areas/reporting-api-and-coverage.md)   |             |
 
 ## Before implementation
